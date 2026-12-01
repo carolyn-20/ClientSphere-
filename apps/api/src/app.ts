@@ -19,7 +19,8 @@ app.get("/api-docs", (_req, res) => res.json({ openapi: "3.0.0", info: { title: 
 app.post("/api/auth/login", async (req, res) => {
   const parsed = z.object({ email: z.string().email(), password: z.string().min(8) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Valid email and password are required" });
-  const user = await prisma.user.findUnique({ where: { email: parsed.data.email.toLowerCase() } });
+  const email = parsed.data.email.trim().toLowerCase();
+  const user = await prisma.user.findUnique({ where: { email } });
   if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) return res.status(401).json({ error: "Invalid credentials" });
   const expiresIn = (process.env.JWT_EXPIRES_IN || "8h") as jwt.SignOptions["expiresIn"];
   const token = jwt.sign({ id: user.id, email: user.email, role: user.role }, process.env.JWT_SECRET || "dev-only-secret", { expiresIn });
@@ -29,14 +30,21 @@ app.post("/api/auth/login", async (req, res) => {
 app.post("/api/auth/register", async (req, res) => {
   const parsed = z.object({ name: z.string().min(2).max(100), email: z.string().email(), password: z.string().min(8) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Enter your name, a valid email, and a password with at least 8 characters." });
-  const email = parsed.data.email.toLowerCase();
-  const exists = await prisma.user.findUnique({ where: { email } });
-  if (exists) return res.status(409).json({ error: "An account with this email already exists. Sign in instead." });
-  const passwordHash = await bcrypt.hash(parsed.data.password, 10);
-  const user = await prisma.user.create({ data: { name: parsed.data.name, email, passwordHash } });
-  const expiresIn = (process.env.JWT_EXPIRES_IN || "8h") as jwt.SignOptions["expiresIn"];
-  const token = jwt.sign({ id: user.id, email: user.email, role: user.role }, process.env.JWT_SECRET || "dev-only-secret", { expiresIn });
-  res.status(201).json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role } });
+  const email = parsed.data.email.trim().toLowerCase();
+  try {
+    const exists = await prisma.user.findUnique({ where: { email } });
+    if (exists) return res.status(409).json({ error: "An account with this email already exists. Sign in instead." });
+    const passwordHash = await bcrypt.hash(parsed.data.password, 10);
+    const user = await prisma.user.create({ data: { name: parsed.data.name, email, passwordHash } });
+    const expiresIn = (process.env.JWT_EXPIRES_IN || "8h") as jwt.SignOptions["expiresIn"];
+    const token = jwt.sign({ id: user.id, email: user.email, role: user.role }, process.env.JWT_SECRET || "dev-only-secret", { expiresIn });
+    return res.status(201).json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role } });
+  } catch (error: any) {
+    // A concurrent registration can pass the existence check before another request inserts the same email.
+    if (error?.code === "P2002") return res.status(409).json({ error: "An account with this email already exists. Sign in instead." });
+    console.error("Registration failed:", error);
+    return res.status(500).json({ error: "Unable to complete registration right now. Please try again." });
+  }
 });
 app.use("/api", authenticate);
 
